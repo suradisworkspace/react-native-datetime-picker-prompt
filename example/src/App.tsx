@@ -57,6 +57,28 @@ export default function App() {
     }
   };
 
+  const pickWithDayBounds = async () => {
+    setError(null);
+    const now = new Date();
+    const minimumDate = new Date(now.getTime() - 40 * 24 * 60 * 60 * 1000); // -40d
+    const maximumDate = new Date(now.getTime() + 40 * 24 * 60 * 60 * 1000); // +40d
+    try {
+      const value = await DTPicker.pick({
+        mode: PickMode.Date,
+        minimumDate: minimumDate.toISOString(),
+        maximumDate: maximumDate.toISOString(),
+        defaultValue: now.toISOString(),
+      });
+      setResult(value);
+    } catch (e) {
+      if (e instanceof DTPickerError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(String(e));
+      }
+    }
+  };
+
   const pickInTokyo = async () => {
     setError(null);
     try {
@@ -100,6 +122,7 @@ export default function App() {
         onPress={() => pick(PickMode.DateTime)}
       />
       <Button title="Pick with bounds (+1h to +2h)" onPress={pickWithBounds} />
+      <Button title="Pick date (-40d to +40d)" onPress={pickWithDayBounds} />
       <Button title="Pick time in Asia/Tokyo" onPress={pickInTokyo} />
       <Button
         title="Pick date (inline, iOS)"

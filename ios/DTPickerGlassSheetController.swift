@@ -24,6 +24,9 @@ final class DTPickerGlassSheetController: UIViewController, DTPickerSheetPresent
   private static let cardCornerRadius: CGFloat = 32
   private static let actionBarHeight: CGFloat = 56
   private static let actionBarHorizontalInset: CGFloat = 20
+  // Caps the card on very wide safe areas (e.g. an unfolded foldable). Above
+  // the widest current iPhone's available width, so it's a no-op today.
+  private static let cardMaxWidth: CGFloat = 420
 
   private let mode: NitroPickMode
   private let minimumDate: Date?
@@ -38,9 +41,16 @@ final class DTPickerGlassSheetController: UIViewController, DTPickerSheetPresent
   private let cardView = UIView()
   private let datePicker = UIDatePicker()
   private var cardBottomConstraint: NSLayoutConstraint!
+  private var cardLeadingConstraint: NSLayoutConstraint!
+  private var cardWidthConstraint: NSLayoutConstraint!
   private var hasPresented = false
   private var isClosing = false
   private var hasCanceledPhantomSafeArea = false
+
+  /// Last `UIHingeInteraction` status: `.partiallyOpen`/`.fullyOpen`. Plain
+  /// bool (not `UIHingeStatus`, which is iOS 27.1+) so availability checks
+  /// stay local to where it's set and read.
+  private var isHingeOpen = false
 
   init(
     mode: NitroPickMode,
@@ -79,6 +89,21 @@ final class DTPickerGlassSheetController: UIViewController, DTPickerSheetPresent
     backdropView.addGestureRecognizer(
       UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap))
     )
+
+    // Foldables: reposition live as the hinge angle changes.
+    if #available(iOS 27.1, *) {
+      let hingeInteraction = UIHingeInteraction { [weak self] _, update in
+        guard let self else { return }
+        switch update.hinge?.status {
+        case .partiallyOpen, .fullyOpen:
+          self.isHingeOpen = true
+        default:
+          self.isHingeOpen = false
+        }
+        self.view.setNeedsLayout()
+      }
+      view.addInteraction(hingeInteraction)
+    }
 
     let overlayView = UIView()
     overlayView.backgroundColor = Self.overlayBackgroundColor
@@ -146,14 +171,20 @@ final class DTPickerGlassSheetController: UIViewController, DTPickerSheetPresent
       equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -Self.cardBottomMargin
     )
 
+    // Leading + width (not centerX): both recomputed every layout pass by
+    // `updateHorizontalCardLayout()`, since the right-pane position is a raw
+    // geometry query Auto Layout can't express as a fixed anchor.
+    cardLeadingConstraint = cardView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 0)
+    cardWidthConstraint = cardView.widthAnchor.constraint(equalToConstant: 0)
+
     NSLayoutConstraint.activate([
       backdropView.topAnchor.constraint(equalTo: view.topAnchor),
       backdropView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       backdropView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       backdropView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-      cardView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: Self.cardSideMargin),
-      cardView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -Self.cardSideMargin),
+      cardLeadingConstraint,
+      cardWidthConstraint,
       cardBottomConstraint,
 
       actionBar.topAnchor.constraint(equalTo: cardView.topAnchor),
@@ -175,6 +206,8 @@ final class DTPickerGlassSheetController: UIViewController, DTPickerSheetPresent
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+
+    updateHorizontalCardLayout()
 
     // cardView reports a phantom 34pt bottom safe-area inset despite clearing
     // the home indicator with margin to spare (measured directly, not a
@@ -208,6 +241,48 @@ final class DTPickerGlassSheetController: UIViewController, DTPickerSheetPresent
 
   func dismissProgrammatically() {
     close { [weak self] in self?.onCancel() }
+  }
+
+  /// Centered and width-capped by default. On a foldable that's open/
+  /// partially-open *and* landscape (unfolded flat, hinge vertical), the
+  /// card instead sits in the right-hand pane only, clear of the hinge.
+  /// Runs every layout pass, since hinge angle/orientation can change live.
+  private func updateHorizontalCardLayout() {
+    let screenWidth = view.bounds.width
+    let screenHeight = view.bounds.height
+    let safeLeft = view.safeAreaInsets.left
+    let safeRight = view.safeAreaInsets.right
+    let isLandscape = screenWidth > screenHeight
+
+    var rightPaneMinX: CGFloat?
+    if isLandscape, isHingeOpen, #available(iOS 27.1, *) {
+      // The hinge crease is a "division" region. `includeInactive` because
+      // the Duo simulator reports it with `isActive == false` even fully
+      // open — `isHingeOpen` above is the real gate, so this is safe. Only
+      // a region taller than wide is a left/right (vertical) crease.
+      rightPaneMinX = view.reservedRegions(kind: .division, options: [.includeInactive])
+        .filter { $0.frame.height > $0.frame.width }
+        .map(\.frame)
+        .max { $0.maxX < $1.maxX }?
+        .maxX
+    }
+
+    let leading: CGFloat
+    let width: CGFloat
+    if let paneMinX = rightPaneMinX {
+      // Right pane only; `paneMaxX` is the real screen edge.
+      let paneMaxX = screenWidth - safeRight
+      let available = paneMaxX - paneMinX - Self.cardSideMargin * 2
+      width = min(max(available, 0), Self.cardMaxWidth)
+      leading = paneMaxX - Self.cardSideMargin - width
+    } else {
+      let available = screenWidth - safeLeft - safeRight - Self.cardSideMargin * 2
+      width = min(max(available, 0), Self.cardMaxWidth)
+      leading = safeLeft + (screenWidth - safeLeft - safeRight - width) / 2
+    }
+
+    cardLeadingConstraint.constant = leading
+    cardWidthConstraint.constant = width
   }
 
   /// Single prominent "Done" pill + a smaller, de-emphasized "Cancel" — both
